@@ -11,6 +11,7 @@ interface SidebarProps {
   syncState?: {
     status: string;
     lastSync: Date | null;
+    lastError?: string | null;
     enabled: boolean;
   };
   currentUser?: AppUser | null;
@@ -67,12 +68,32 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange, onClose, logo
             </div>
             <div className="flex flex-col min-w-0">
                <span className="text-[10px] font-black uppercase tracking-widest text-white/50">Storage</span>
-               <div className="flex items-center gap-1.5">
+               <div 
+                 onClick={() => {
+                   onTabChange('settings');
+                   if (onClose) onClose();
+                 }}
+                 className="flex items-center gap-1.5 cursor-pointer hover:opacity-80 transition group"
+                 title={syncState?.lastError ? `Sync Error: ${syncState.lastError}. Click to view & fix in Settings.` : 'Click to view Cloud Settings'}
+               >
                   <div className={`w-2 h-2 rounded-full shadow-lg ${getStatusColor()}`}></div>
-                  <span className="text-[10px] font-bold truncate">{getStatusText()}</span>
+                  <span className="text-[10px] font-bold truncate group-hover:underline">{getStatusText()}</span>
                </div>
                {syncState?.lastSync && (
                  <span className="text-[8px] text-white/40 font-medium">Last: {syncState.lastSync.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+               )}
+               {syncState?.status === 'error' && (
+                 <button
+                   type="button"
+                   onClick={() => {
+                     onTabChange('settings');
+                     if (onClose) onClose();
+                   }}
+                   className="mt-1 text-[9px] bg-red-500/20 text-red-200 border border-red-400/40 px-1.5 py-0.5 rounded text-left hover:bg-red-500/30 transition flex items-center justify-between"
+                 >
+                   <span className="truncate">Fix Sync Error</span>
+                   <span className="text-[8px] ml-1">&rarr;</span>
+                 </button>
                )}
             </div>
           </div>

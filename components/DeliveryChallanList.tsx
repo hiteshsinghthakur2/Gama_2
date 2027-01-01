@@ -1,6 +1,9 @@
 import { uploadFileToDrive } from '../services/GoogleDriveService';
 import LZString from 'lz-string';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { DeliveryChallan, Client, DeliveryChallanStatus, UserBusinessProfile } from '../types';
 import { DocumentTemplate } from './DocumentTemplate';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
@@ -37,6 +40,12 @@ const DeliveryChallanList: React.FC<DeliveryChallanListProps> = ({
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [shareData, setShareData] = useState<{ doc: DeliveryChallan, client: Client | undefined, target: 'whatsapp' | 'email' | 'download' | 'drive' } | null>(null);
   const [previewDoc, setPreviewDoc] = useState<DeliveryChallan | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkShareData, setBulkShareData] = useState<{ docs: DeliveryChallan[], target: 'whatsapp' | 'email' | 'download' | 'drive' } | null>(null);
+
+  useEffect(() => {
+    setSelectedIds(prev => prev.filter(id => challans.some(c => c.id === id)));
+  }, [challans]);
 
   const getClient = (id: string, doc?: DeliveryChallan) => {
     if (doc && doc.clientDetails) return doc.clientDetails;
@@ -81,9 +90,109 @@ ${url}`)}`;
     setActiveMenuId(null);
   };
 
-  const handleShare = (doc: DeliveryChallan, target: 'whatsapp' | 'email' | 'download') => {
+  const sortedChallans = useMemo(() => {
+    return [...challans].sort((a, b) => {
+      const dateA = new Date(a.date).getTime();
+      const dateB = new Date(b.date).getTime();
+      if (sortBy === 'number') {
+        const numA = a.number.toLowerCase();
+        const numB = b.number.toLowerCase();
+        return sortOrder === 'asc' ? numA.localeCompare(numB, undefined, { numeric: true }) : numB.localeCompare(numA, undefined, { numeric: true });
+      }
+      if (dateA === dateB) {
+        const numA = a.number.toLowerCase();
+        const numB = b.number.toLowerCase();
+        return sortOrder === 'asc' ? numA.localeCompare(numB, undefined, { numeric: true }) : numB.localeCompare(numA, undefined, { numeric: true });
+      }
+      return sortOrder === 'desc' ? dateB - dateA : dateA - dateB;
+    });
+  }, [challans, sortBy, sortOrder]);
+
+  const handleShare = (doc: DeliveryChallan, target: 'whatsapp' | 'email' | 'download' | 'drive') => {
     setShareData({ doc, client: getClient(doc.clientId, doc), target });
     setActiveMenuId(null);
+  };
+
+  const handleExportExcelReport = () => {
+    const docs = challans.filter(c => selectedIds.includes(c.id));
+    if (docs.length === 0) return;
+
+    const data = docs.map((c, index) => ({
+      'S.No': index + 1,
+      'Challan No': c.number,
+      'Date': c.date,
+      'Comment': c.comment || '',
+      'Client': getClient(c.clientId, c)?.name || 'Unknown',
+      'Items': c.items.length,
+      'Status': c.status,
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Delivery Challans Report");
+    XLSX.writeFile(wb, `Delivery_Challans_Report_${new Date().toISOString().split('T')[0]}.xlsx`);
+  };
+
+  const handleExportPDFReport = () => {
+    const docs = challans.filter(c => selectedIds.includes(c.id));
+    if (docs.length === 0) return;
+
+    const doc = new jsPDF();
+    doc.setFontSize(18);
+    doc.text('Delivery Challans Report', 14, 22);
+    
+    doc.setFontSize(11);
+    doc.setTextColor(100);
+    doc.text(`Generated on: ${new Date().toLocaleDateString()}`, 14, 30);
+    doc.text(`Total Delivery Challans: ${docs.length}`, 14, 36);
+
+    const tableColumn = ["S.No", "Challan No", "Date", "Comment", "Client", "Items", "Status"];
+    const tableRows = docs.map((c, index) => [
+      index + 1,
+      c.number,
+      c.date,
+      c.comment || '',
+      getClient(c.clientId, c)?.name || 'Unknown',
+      `${c.items.length} Items`,
+      c.status,
+    ]);
+
+    autoTable(doc, {
+      head: [tableColumn],
+      body: tableRows,
+      startY: 44,
+      theme: 'grid',
+      headStyles: { fillColor: [79, 70, 229] },
+      columnStyles: {
+        0: { halign: 'center' },
+        5: { halign: 'center' }
+      }
+    });
+
+    doc.save(`Delivery_Challans_Report_${new Date().toISOString().split('T')[0]}.pdf`);
+  };
+
+  const handleBulkShare = (target: 'whatsapp' | 'email' | 'download' | 'drive') => {
+    const docsToShare = challans.filter(c => selectedIds.includes(c.id));
+    if (docsToShare.length === 0) return;
+    setBulkShareData({ docs: docsToShare, target });
+    setActiveMenuId(null);
+  };
+
+  const toggleSelectAll = () => {
+    const allSelected = sortedChallans.length > 0 && sortedChallans.every(c => selectedIds.includes(c.id));
+    if (allSelected) {
+      const visibleIds = sortedChallans.map(c => c.id);
+      setSelectedIds(prev => prev.filter(id => !visibleIds.includes(id)));
+    } else {
+      const visibleIds = sortedChallans.map(c => c.id);
+      setSelectedIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const toggleSelect = (e: React.ChangeEvent<HTMLInputElement> | React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
   };
 
   // Effect to capture and share PDF when shareData is set
@@ -192,6 +301,100 @@ ${url}`)}`;
     }
   }, [shareData, userProfile]);
 
+  // Effect to capture and share bulk PDFs when bulkShareData is set
+  useEffect(() => {
+    if (bulkShareData && (window as any).html2pdf) {
+      const generateBulkAndShare = async () => {
+        try {
+          await new Promise(r => setTimeout(r, 600));
+
+          const files: File[] = [];
+
+          for (let i = 0; i < bulkShareData.docs.length; i++) {
+            const doc = bulkShareData.docs[i];
+            const element = document.getElementById(`share-template-dc-bulk-${i}`);
+            if (!element) continue;
+
+            const opt = {
+              margin: 12.7,
+              filename: `Challan-${doc.number}.pdf`,
+              image: { type: 'jpeg', quality: 0.98 },
+              html2canvas: { scale: 2, useCORS: true },
+              jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+            };
+
+            const pdfBlob = await (window as any).html2pdf().set(opt).from(element).outputPdf('blob');
+
+            if (bulkShareData.target === 'download') {
+              const url = URL.createObjectURL(pdfBlob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `Challan-${doc.number}.pdf`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              await new Promise(r => setTimeout(r, 300));
+            } else {
+              files.push(new File([pdfBlob], `Challan-${doc.number}.pdf`, { type: 'application/pdf' }));
+            }
+          }
+
+          if (bulkShareData.target === 'drive') {
+            try {
+              const JSZip = (await import('jszip')).default;
+              const zip = new JSZip();
+              files.forEach(f => zip.file(f.name, f));
+              const content = await zip.generateAsync({ type: 'blob' });
+              const zipFile = new File([content], 'Bulk_Delivery_Challans.zip', { type: 'application/zip' });
+              await uploadFileToDrive(zipFile, 'CraftDaddy Delivery Challans');
+              alert('Bulk delivery challans saved to Google Drive successfully!');
+            } catch (e: any) {
+              console.error('Drive upload error:', e);
+              alert(`Failed to save bulk delivery challans to Google Drive: ${e.message}`);
+            }
+          } else if (bulkShareData.target !== 'download' && files.length > 0) {
+            if (navigator.share && navigator.canShare && navigator.canShare({ files })) {
+              await navigator.share({
+                files,
+                title: `Multiple Delivery Challans`,
+                text: `Please find the attached delivery challans from ${userProfile.companyName}.`
+              });
+            } else {
+              for (const f of files) {
+                const url = URL.createObjectURL(f);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = f.name;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                await new Promise(r => setTimeout(r, 300));
+              }
+
+              if (bulkShareData.target === 'email') {
+                const mailtoUrl = `mailto:?subject=${encodeURIComponent(`Delivery Challans from ${userProfile.companyName}`)}&body=${encodeURIComponent(`Please find the attached delivery challans.`)}`;
+                window.open(mailtoUrl, '_blank');
+                alert("Multiple PDFs Downloaded. Please attach them to your email.");
+              } else if (bulkShareData.target === 'whatsapp') {
+                const waUrl = `https://wa.me/?text=${encodeURIComponent(`Please find the attached delivery challans from ${userProfile.companyName}.`)}`;
+                window.open(waUrl, '_blank');
+                alert("Multiple PDFs Downloaded. Please attach them to your WhatsApp message.");
+              }
+            }
+          }
+        } catch (e) {
+          console.error("Bulk PDF Share Error", e);
+          alert("Could not generate some PDFs. Please try again or use the print option.");
+        } finally {
+          setBulkShareData(null);
+          setSelectedIds([]);
+        }
+      };
+
+      generateBulkAndShare();
+    }
+  }, [bulkShareData, userProfile]);
+
   // Close menu when clicking outside
   useEffect(() => {
     const handleGlobalClick = (e: MouseEvent) => {
@@ -236,11 +439,51 @@ ${url}`)}`;
           </select>
         </div>
       </div>
+      {selectedIds.length > 0 && (
+        <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-3 flex flex-wrap gap-3 justify-between items-center animate-in fade-in slide-in-from-top-2">
+            <span className="text-indigo-800 font-bold text-sm px-3">{selectedIds.length} challan(s) selected</span>
+            <div className="flex flex-wrap gap-2">
+                <button onClick={handleExportExcelReport} className="px-3 py-1.5 bg-green-600 text-white text-xs font-bold rounded-lg shadow-sm hover:bg-green-700 flex items-center gap-2 transition">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                    Report (Excel)
+                </button>
+                <button onClick={handleExportPDFReport} className="px-3 py-1.5 bg-red-600 text-white text-xs font-bold rounded-lg shadow-sm hover:bg-red-700 flex items-center gap-2 transition">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                    Report (PDF)
+                </button>
+                <button onClick={() => handleBulkShare('drive')} className="px-3 py-1.5 bg-white text-indigo-700 text-xs font-bold rounded-lg shadow-sm border border-indigo-200 hover:bg-indigo-50 flex items-center gap-2 transition">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" /></svg>
+                    Save to Drive
+                </button>
+                <button onClick={() => handleBulkShare('download')} className="px-3 py-1.5 bg-white text-gray-700 text-xs font-bold rounded-lg shadow-sm border border-gray-200 hover:bg-gray-50 flex items-center gap-2 transition">
+                    <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                    Download All
+                </button>
+                <button onClick={() => handleBulkShare('email')} className="px-3 py-1.5 bg-blue-600 text-white text-xs font-bold rounded-lg shadow-sm hover:bg-blue-700 flex items-center gap-2 transition">
+                    <svg className="w-4 h-4 opacity-80" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
+                    Email All
+                </button>
+                <button onClick={() => handleBulkShare('whatsapp')} className="px-3 py-1.5 bg-emerald-500 text-white text-xs font-bold rounded-lg shadow-sm hover:bg-emerald-600 flex items-center gap-2 transition">
+                    <svg className="w-4 h-4 opacity-80" fill="currentColor" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.038 3.284l-.569 2.1c-.08.293.18.559.479.498l2.126-.432c.945.483 2.016.75 3.125.75 3.181 0 5.767-2.586 5.768-5.766 0-3.18-2.587-5.766-5.768-5.766zM15.42 14.512c-.157.443-.79.802-1.22.888-.344.068-.788.125-1.272-.034-1.127-.372-2.316-1.577-3.23-2.616-.27-.306-.5-.59-.684-.848-.382-.544-.65-1.157-.315-1.583.104-.131.296-.285.442-.387.112-.078.225-.131.309-.131.085 0 .17.001.24.004.073.003.15.006.216.143.085.18.29.702.315.754.025.05.04.109.008.173-.031.065-.07.106-.144.186l-.216.242c-.068.077-.14.16-.06.297.08.137.354.584.761.947.525.467.967.61 1.104.678.137.069.217.057.297-.034.08-.09.344-.403.435-.54.092-.137.183-.114.306-.068.123.046.779.367.914.435.134.068.223.102.257.16.034.058.034.336-.123.779zM12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8-8 8z" /></svg>
+                    WhatsApp All
+                </button>
+            </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden relative">
         <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-left min-w-[800px]">
             <thead className="bg-gray-50 border-b border-gray-100">
               <tr>
+                <th className="px-6 py-4 w-12 text-center">
+                    <input 
+                       type="checkbox" 
+                       checked={sortedChallans.length > 0 && sortedChallans.every(c => selectedIds.includes(c.id))} 
+                       onChange={toggleSelectAll}
+                       className="w-4 h-4 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500 cursor-pointer"
+                    />
+                </th>
                 <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Identity</th>
                 <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Comment</th>
                 <th className="px-6 py-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Customer</th>
@@ -251,23 +494,17 @@ ${url}`)}`;
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {[...challans].sort((a, b) => {
-                const dateA = new Date(a.date).getTime();
-                const dateB = new Date(b.date).getTime();
-                if (sortBy === 'number') {
-      const numA = a.number.toLowerCase();
-      const numB = b.number.toLowerCase();
-      return sortOrder === 'asc' ? numA.localeCompare(numB, undefined, { numeric: true }) : numB.localeCompare(numA, undefined, { numeric: true });
-    }
-    if (dateA === dateB) {
-        const numA = a.number.toLowerCase();
-        const numB = b.number.toLowerCase();
-        return sortOrder === 'asc' ? numA.localeCompare(numB, undefined, { numeric: true }) : numB.localeCompare(numA, undefined, { numeric: true });
-    }
-    return sortOrder === 'desc' ? dateB - dateA : dateA - dateB;
-              }).map((challan) => {
+              {sortedChallans.map((challan) => {
                 return (
-                  <tr key={challan.id} className="hover:bg-gray-50 transition">
+                  <tr key={challan.id} className={`hover:bg-gray-50 transition cursor-pointer ${selectedIds.includes(challan.id) ? 'bg-indigo-50/30' : ''}`} onClick={(e) => toggleSelect(e, challan.id)}>
+                    <td className="px-6 py-4 text-center" onClick={(e) => e.stopPropagation()}>
+                      <input 
+                         type="checkbox" 
+                         checked={selectedIds.includes(challan.id)} 
+                         onChange={(e) => toggleSelect(e, challan.id)}
+                         className="w-4 h-4 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-6 py-4 font-bold text-gray-900">{challan.number}</td>
                     <td className="px-6 py-4 text-gray-600 text-xs font-bold max-w-[150px] align-top" onClick={(e) => e.stopPropagation()}>
                     <textarea 
@@ -310,7 +547,7 @@ ${url}`)}`;
                       </div>
                     </td>
                     <td className="px-6 py-4 font-medium text-gray-700">{challan.items.length} Items</td>
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
                       <div className="relative">
                         <button 
                           onClick={(e) => {
@@ -332,7 +569,7 @@ ${url}`)}`;
                         )}
                       </div>
                     </td>
-                    <td className="px-6 py-4 text-right">
+                    <td className="px-6 py-4 text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end gap-1 relative">
                         <button 
                           onClick={() => setPreviewDoc(challan)}
@@ -436,7 +673,7 @@ ${url}`)}`;
               })}
             {challans.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-6 py-10 text-center text-gray-400">No delivery challans in directory.</td>
+                <td colSpan={8} className="px-6 py-10 text-center text-gray-400">No delivery challans in directory.</td>
               </tr>
             )}
           </tbody>
@@ -445,11 +682,18 @@ ${url}`)}`;
     </div>
 
       {/* Hidden container for PDF generation */}
-      {shareData && (
+      {(shareData || bulkShareData) && (
           <div className="fixed left-[-9999px] top-0">
-             <div id="share-template">
-                <DocumentTemplate document={shareData.doc} userProfile={userProfile} client={shareData.client} mode="delivery-challan" />
-             </div>
+             {shareData && (
+                <div id="share-template">
+                    <DocumentTemplate document={shareData.doc} userProfile={userProfile} client={shareData.client} mode="delivery-challan" />
+                </div>
+             )}
+             {bulkShareData && bulkShareData.docs.map((doc, i) => (
+                <div id={`share-template-dc-bulk-${i}`} key={`bulk-dc-${doc.id}`}>
+                    <DocumentTemplate document={doc} userProfile={userProfile} client={getClient(doc.clientId, doc)} mode="delivery-challan" />
+                </div>
+             ))}
           </div>
       )}
 

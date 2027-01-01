@@ -2,7 +2,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { UserBusinessProfile, Address } from '../types';
 import { INDIAN_STATES } from '../constants';
-import { StorageService } from '../services/StorageService';
+import { StorageService, setSupabaseConfig } from '../services/StorageService';
+import { SUPABASE_SETUP_SQL } from '../constants/supabaseSql';
 import * as XLSX from 'xlsx';
 import { initAuth, googleSignIn, logout, getAccessToken, uploadBackupToDrive, sendBackupEmail } from '../services/GoogleDriveService';
 import { generateMasterBackupBlob } from '../services/BackupService';
@@ -21,6 +22,17 @@ const Settings: React.FC<SettingsProps> = ({ profile, onSave }) => {
 
   const [supabaseUrl, setSupabaseUrl] = useState((window as any).SUPABASE_URL || '');
   const [supabaseKey, setSupabaseKey] = useState((window as any).SUPABASE_ANON_KEY || '');
+  const [showSqlModal, setShowSqlModal] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
+  const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
+  const [testResultMsg, setTestResultMsg] = useState('');
+  const [syncInfo, setSyncInfo] = useState(StorageService.getSyncInfo());
+
+  useEffect(() => {
+    const handleSyncChange = () => setSyncInfo(StorageService.getSyncInfo());
+    window.addEventListener('sync-status-change', handleSyncChange);
+    return () => window.removeEventListener('sync-status-change', handleSyncChange);
+  }, []);
 
   const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const [backupData, setBackupData] = useState<Record<string, string> | null>(null);
@@ -150,24 +162,68 @@ const Settings: React.FC<SettingsProps> = ({ profile, onSave }) => {
     }));
   };
 
+  const handleTestConnection = async () => {
+    if (!supabaseUrl.trim() || !supabaseKey.trim()) {
+      setTestStatus('error');
+      setTestResultMsg('Please enter both Supabase Project URL and Anon API Key.');
+      return;
+    }
+    setTestStatus('testing');
+    setTestResultMsg('');
+    const res = await StorageService.testConnection(supabaseUrl, supabaseKey);
+    if (res.success) {
+      setTestStatus('success');
+      setTestResultMsg(res.message);
+    } else {
+      setTestStatus('error');
+      setTestResultMsg(res.message);
+    }
+  };
+
+  const handleDisconnect = () => {
+    StorageService.disconnectCloud();
+    setSupabaseUrl('');
+    setSupabaseKey('');
+    setTestStatus('idle');
+    setTestResultMsg('');
+    setErrorMessage('');
+    setSyncInfo(StorageService.getSyncInfo());
+  };
+
+  const handleRetrySyncNow = async () => {
+    setTestStatus('testing');
+    setTestResultMsg('Testing connection & syncing data to Supabase...');
+    const ok = await StorageService.retrySync();
+    if (ok) {
+      setTestStatus('success');
+      setTestResultMsg('All local data successfully synced to Supabase!');
+    } else {
+      setTestStatus('error');
+      setTestResultMsg(StorageService.getSyncInfo().lastError || 'Sync failed. Run the SQL Script in your Supabase SQL Editor.');
+    }
+  };
+
+  const handleCopySql = () => {
+    navigator.clipboard.writeText(SUPABASE_SETUP_SQL);
+    setCopiedSql(true);
+    setTimeout(() => setCopiedSql(false), 2500);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaveStatus('saving');
     setErrorMessage('');
     
-    // Temporarily inject to test
-    (window as any).SUPABASE_URL = supabaseUrl;
-    (window as any).SUPABASE_ANON_KEY = supabaseKey;
-    localStorage.setItem('SUPABASE_CONFIG', JSON.stringify({ url: supabaseUrl, key: supabaseKey }));
-
-    // Test the connection immediately
-    if (supabaseUrl && supabaseKey) {
-      const testResult = await StorageService.testConnection();
+    if (supabaseUrl.trim() && supabaseKey.trim()) {
+      setSupabaseConfig(supabaseUrl, supabaseKey);
+      const testResult = await StorageService.testConnection(supabaseUrl, supabaseKey);
       if (!testResult.success) {
         setSaveStatus('error');
         setErrorMessage(testResult.message);
         return;
       }
+    } else if (!supabaseUrl.trim() && !supabaseKey.trim()) {
+      setSupabaseConfig(null, null);
     }
 
     onSave(formData);
@@ -195,50 +251,236 @@ const Settings: React.FC<SettingsProps> = ({ profile, onSave }) => {
 
       <form onSubmit={handleSave} className="space-y-6">
         {/* Cloud Connection */}
-        <div className="bg-indigo-900 p-6 rounded-2xl shadow-xl border border-indigo-700 text-white">
-          <div className="flex justify-between items-start mb-4">
-            <h2 className="text-lg font-bold flex items-center gap-2">
-              <svg className="w-6 h-6 text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" /></svg>
-              Cloud Connectivity (Supabase)
-            </h2>
-            <div className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${StorageService.isCloudEnabled() ? 'bg-emerald-500' : 'bg-white/10 text-white/40'}`}>
-              {StorageService.isCloudEnabled() ? 'Configured' : 'Offline'}
+        <div className="bg-gradient-to-br from-indigo-950 via-indigo-900 to-purple-950 p-6 rounded-2xl shadow-xl border border-indigo-700/80 text-white">
+          <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
+            <div>
+              <h2 className="text-lg font-bold flex items-center gap-2">
+                <svg className="w-6 h-6 text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" /></svg>
+                Cloud Connectivity (Supabase)
+              </h2>
+              <p className="text-indigo-200 text-xs mt-1">
+                Real-time multi-device cloud synchronization via Supabase PostgreSQL.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 ${
+                !syncInfo.enabled
+                  ? 'bg-white/10 text-white/50 border border-white/10'
+                  : syncInfo.status === 'error'
+                  ? 'bg-red-500/80 text-white border border-red-400'
+                  : syncInfo.status === 'syncing'
+                  ? 'bg-amber-500/80 text-white'
+                  : 'bg-emerald-500 text-white'
+              }`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${
+                  !syncInfo.enabled
+                    ? 'bg-gray-400'
+                    : syncInfo.status === 'error'
+                    ? 'bg-white animate-ping'
+                    : syncInfo.status === 'syncing'
+                    ? 'bg-white animate-pulse'
+                    : 'bg-white'
+                }`}></span>
+                {!syncInfo.enabled
+                  ? 'Local Mode (Offline)'
+                  : syncInfo.status === 'error'
+                  ? 'Sync Error'
+                  : syncInfo.status === 'syncing'
+                  ? 'Syncing...'
+                  : 'Cloud Live'}
+              </span>
             </div>
           </div>
-          
-          <p className="text-indigo-200 text-xs mb-6 leading-relaxed">
-            Enter your Supabase credentials. Ensure you have run the <span className="text-white font-bold">SQL Script</span> in your dashboard to create the <code className="bg-white/10 px-1 rounded">user_data</code> table.
-          </p>
+
+          {/* Sync Error Notice if active */}
+          {(syncInfo.status === 'error' || syncInfo.lastError || errorMessage) && (
+            <div className="mb-5 p-4 bg-red-950/80 border border-red-500/60 rounded-xl text-xs space-y-2.5">
+              <div className="flex items-start gap-2.5 text-red-200">
+                <svg className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+                <div className="flex-1">
+                  <div className="font-bold text-sm text-red-100">Sync Error Detected</div>
+                  <div className="mt-1 text-red-200/90 font-mono text-[11px] break-words bg-red-900/50 p-2 rounded border border-red-700/50">
+                    {syncInfo.lastError || errorMessage || 'Failed to sync with Supabase'}
+                  </div>
+                  <p className="mt-2 text-indigo-100">
+                    <strong>Why this happens:</strong> Most often, the <code className="bg-black/30 px-1 rounded text-amber-200">user_data</code> table has not been created in Supabase yet, or needs the updated Row-Level Security policy.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-1 border-t border-red-800/60">
+                <button
+                  type="button"
+                  onClick={() => setShowSqlModal(prev => !prev)}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                  {showSqlModal ? 'Hide SQL Script' : 'View & Copy SQL Fix Script'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRetrySyncNow}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                  Retry Sync Now
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white/80 hover:text-white rounded-lg text-xs font-semibold transition ml-auto"
+                >
+                  Switch to Offline Local Mode
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-[10px] font-black text-indigo-300 uppercase tracking-widest mb-1.5">Supabase Project URL</label>
+              <label className="block text-[10px] font-black text-indigo-300 uppercase tracking-widest mb-1.5">
+                Supabase Project URL
+              </label>
               <input 
                 type="text" 
-                className="w-full p-3 border rounded-xl bg-indigo-800/50 text-white outline-none focus:ring-2 focus:ring-indigo-400 border-indigo-700 font-mono text-xs"
+                className="w-full p-3 border rounded-xl bg-indigo-950/60 text-white outline-none focus:ring-2 focus:ring-indigo-400 border-indigo-700 font-mono text-xs"
                 value={supabaseUrl}
-                onChange={e => setSupabaseUrl(e.target.value)}
+                onChange={e => {
+                  setSupabaseUrl(e.target.value);
+                  setTestStatus('idle');
+                  setTestResultMsg('');
+                }}
                 placeholder="https://xyz.supabase.co"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-black text-indigo-300 uppercase tracking-widest mb-1.5">Anon API Key</label>
+              <label className="block text-[10px] font-black text-indigo-300 uppercase tracking-widest mb-1.5">
+                Anon API Key (Public)
+              </label>
               <input 
                 type="password" 
-                className="w-full p-3 border rounded-xl bg-indigo-800/50 text-white outline-none focus:ring-2 focus:ring-indigo-400 border-indigo-700 font-mono text-xs"
+                className="w-full p-3 border rounded-xl bg-indigo-950/60 text-white outline-none focus:ring-2 focus:ring-indigo-400 border-indigo-700 font-mono text-xs"
                 value={supabaseKey}
-                onChange={e => setSupabaseKey(e.target.value)}
+                onChange={e => {
+                  setSupabaseKey(e.target.value);
+                  setTestStatus('idle');
+                  setTestResultMsg('');
+                }}
                 placeholder="eyJhbGciOiJIUzI1NiI..."
               />
             </div>
           </div>
 
-          {saveStatus === 'error' && (
-            <div className="mt-4 p-3 bg-red-500/20 border border-red-500/50 rounded-lg flex items-center gap-3">
-              <svg className="w-5 h-5 text-red-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-              <div className="text-xs">
-                <p className="font-bold text-red-200">Connection Failed</p>
-                <p className="text-red-300/80">{errorMessage}</p>
+          {/* Quick Actions & SQL button */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-indigo-800/80">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={testStatus === 'testing'}
+                className="px-4 py-2 bg-indigo-700 hover:bg-indigo-600 text-white text-xs font-bold rounded-xl transition shadow flex items-center gap-2"
+              >
+                {testStatus === 'testing' ? (
+                  <>
+                    <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>
+                    Testing Connection...
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                    Test Connection
+                  </>
+                )}
+              </button>
+              
+              <button
+                type="button"
+                onClick={() => setShowSqlModal(prev => !prev)}
+                className="px-3 py-2 bg-white/10 hover:bg-white/20 text-indigo-200 hover:text-white text-xs font-bold rounded-xl transition border border-white/10 flex items-center gap-1.5"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" /></svg>
+                {showSqlModal ? 'Close SQL Guide' : 'SQL Setup Guide'}
+              </button>
+
+              {StorageService.isCloudEnabled() && (
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  className="px-3 py-2 text-white/50 hover:text-red-300 text-xs font-bold transition flex items-center gap-1"
+                >
+                  Disconnect
+                </button>
+              )}
+            </div>
+
+            {syncInfo.lastSync && (
+              <span className="text-[11px] text-indigo-300/80">
+                Last sync: {new Date(syncInfo.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            )}
+          </div>
+
+          {/* Test Status feedback */}
+          {testStatus !== 'idle' && testResultMsg && (
+            <div className={`mt-3 p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+              testStatus === 'success' 
+                ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-200' 
+                : 'bg-red-950/80 border-red-500/60 text-red-200'
+            }`}>
+              {testStatus === 'success' ? (
+                <svg className="w-5 h-5 text-emerald-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+              ) : (
+                <svg className="w-5 h-5 text-red-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+              )}
+              <div className="flex-1">
+                <span className="font-bold">{testStatus === 'success' ? 'Success: ' : 'Error: '}</span>
+                <span>{testResultMsg}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Expandable SQL Setup Instructions */}
+          {showSqlModal && (
+            <div className="mt-5 p-4 bg-indigo-950/90 rounded-xl border border-indigo-700/80 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="font-bold text-sm text-white flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-indigo-400"></span>
+                  Supabase SQL Database Setup Script
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopySql}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                    copiedSql ? 'bg-emerald-500 text-white' : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                  }`}
+                >
+                  {copiedSql ? (
+                    <>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+                      Copied!
+                    </>
+                  ) : (
+                    <>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
+                      Copy SQL Script
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="text-xs text-indigo-200 space-y-1">
+                <p><strong>3-Step Quick Setup:</strong></p>
+                <ol className="list-decimal list-inside space-y-1 pl-1 text-[11px] text-indigo-200/90">
+                  <li>Open your <strong>Supabase Dashboard</strong> and click <strong>SQL Editor</strong> in the left sidebar.</li>
+                  <li>Click <strong>New Query</strong>, paste the script below, and click <strong>Run</strong>.</li>
+                  <li>Copy your <strong>Project URL</strong> and <strong>anon public API key</strong> into the boxes above and click <strong>Apply & Sync Cloud</strong>.</li>
+                </ol>
+              </div>
+
+              <div className="relative">
+                <pre className="p-3 bg-black/60 rounded-lg text-[10px] font-mono text-indigo-200 overflow-x-auto max-h-56 border border-white/10 select-all">
+                  {SUPABASE_SETUP_SQL}
+                </pre>
               </div>
             </div>
           )}
