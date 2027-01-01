@@ -62,42 +62,30 @@ const DeliveryChallanList: React.FC<DeliveryChallanListProps> = ({
     }
   };
 
-  const handleRequestSignature = (challan: DeliveryChallan) => {
-    const client = getClient(challan.clientId, challan);
+    const handleRequestSignature = (challan: DeliveryChallan) => {
+    const client = clients.find(c => c.id === challan.clientId);
     const data = {
-      id: challan.id,
-      number: challan.number,
-      date: challan.date,
-      clientName: client?.name || 'Receiver',
-      showAmountDetails: Boolean(challan.showAmountDetails),
-      items: challan.items.map(i => ({
-        desc: i.description,
-        hsn: i.hsn || '',
-        qty: i.qty,
-        amt: i.qty * i.rate
-      })),
+        id: challan.id,
+        number: challan.number,
+        date: challan.date,
+        clientName: client?.name || 'Unknown',
+        items: challan.items.map(i => ({ desc: i.description, qty: i.qty, amt: i.qty * i.rate })),
     };
     const encoded = LZString.compressToEncodedURIComponent(JSON.stringify(data));
     const url = `${window.location.origin}/?sign_challan=1&data=${encoded}`;
-
-    const shareFallback = () => {
-      navigator.clipboard?.writeText(url).catch(() => {});
-      const waUrl = `https://wa.me/?text=${encodeURIComponent(`Please review and sign Delivery Challan ${challan.number}:\n\n${url}`)}`;
-      window.open(waUrl, '_blank');
-    };
-
+    
+    // Native share if supported
     if (navigator.share) {
-      navigator.share({
-        title: 'Sign Delivery Challan',
-        text: `Please review and sign Delivery Challan ${challan.number}:`,
-        url: url
-      }).catch((err) => {
-        if (err?.name !== 'AbortError') {
-          shareFallback();
-        }
-      });
+        navigator.share({
+            title: 'Sign Delivery Challan',
+            text: `Please review and sign Delivery Challan ${challan.number}:`,
+            url: url
+        }).catch(console.error);
     } else {
-      shareFallback();
+        const waUrl = `https://wa.me/?text=${encodeURIComponent(`Please review and sign Delivery Challan ${challan.number}:
+
+${url}`)}`;
+        window.open(waUrl, '_blank');
     }
     setActiveMenuId(null);
   };
