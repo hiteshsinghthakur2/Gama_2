@@ -303,31 +303,41 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({ document, us
                     </>
                 )}
                 
-                <div className={`${hideAmounts ? 'mt-0' : 'mt-8'} flex justify-between items-end`}>
+                <div className={`${hideAmounts ? 'mt-0' : 'mt-8'} flex justify-between items-start gap-6`}>
                     {/* Receiver Signature (if Delivery Challan and signed) */}
                     {isDeliveryChallan && (document as any).signatureUrl ? (
-                        <div className="text-left">
+                        <div className="text-left max-w-[220px]">
                             <p className="font-bold text-gray-900 mb-2">Received By</p>
-                            <div className="flex justify-start mb-2">
-                                <img src={(document as any).signatureUrl} alt="Receiver Signature" className="h-16 object-contain" />
+                            <div className="h-16 flex items-center justify-start mb-2">
+                                <img
+                                    src={(document as any).signatureUrl}
+                                    alt="Receiver Signature"
+                                    className="max-h-16 max-w-[200px] w-auto object-contain"
+                                />
                             </div>
-                            <p className="text-xs text-gray-400 font-medium uppercase tracking-wider border-t border-gray-200 inline-block pt-2 px-8">{client?.name || 'Receiver'}</p>
+                            <p className="text-xs text-gray-400 font-medium uppercase tracking-wider border-t border-gray-200 pt-2 px-2">
+                                {client?.name || 'Receiver'}
+                            </p>
                         </div>
                     ) : (
                         <div></div>
                     )}
 
                     {/* Authorized Signatory */}
-                    <div className="text-right">
+                    <div className="text-right max-w-[220px]">
                         <p className="font-bold text-gray-900 mb-2">{userProfile.companyName}</p>
-                        {userProfile.signatureUrl ? (
-                            <div className="flex justify-end mb-2">
-                                <img src={userProfile.signatureUrl} alt="Signature" className="h-16 object-contain" />
-                            </div>
-                        ) : (
-                            <div className="h-16 mb-2"></div>
-                        )}
-                        <p className="text-xs text-gray-400 font-medium uppercase tracking-wider border-t border-gray-200 inline-block pt-2 px-8">Authorized Signatory</p>
+                        <div className="h-16 flex items-center justify-end mb-2">
+                            {userProfile.signatureUrl && (
+                                <img
+                                    src={userProfile.signatureUrl}
+                                    alt="Signature"
+                                    className="max-h-16 max-w-[200px] w-auto object-contain"
+                                />
+                            )}
+                        </div>
+                        <p className="text-xs text-gray-400 font-medium uppercase tracking-wider border-t border-gray-200 pt-2 px-4">
+                            Authorized Signatory
+                        </p>
                     </div>
                 </div>
             </div>

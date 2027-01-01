@@ -134,66 +134,100 @@ const App: React.FC = () => {
   const [quotations, setQuotations] = useState<Quotation[]>([]);
   const [deliveryChallans, setDeliveryChallans] = useState<DeliveryChallan[]>([]);
 
+  const processedSignatureRef = React.useRef<boolean>(false);
+
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.has('receive_signature')) {
+    if (urlParams.has('receive_signature') && !processedSignatureRef.current) {
         const docId = urlParams.get('id');
         const sigCompressed = urlParams.get('sig');
-        // Remove length requirement on deliveryChallans so we process even if it's the only challan!
-        if (docId && sigCompressed && deliveryChallans) {
+        if (docId && sigCompressed && deliveryChallans && !isLoading) {
             const dcExists = deliveryChallans.find(dc => dc.id === docId);
             if (!dcExists) {
-                // Not found. This could mean it hasn't loaded yet. Wait for next render.
                 return;
             }
+            processedSignatureRef.current = true;
             try {
-                const sigRaw = LZString.decompressFromEncodedURIComponent(sigCompressed);
+                const sigRaw = sigCompressed.startsWith('data:image/')
+                    ? sigCompressed
+                    : LZString.decompressFromEncodedURIComponent(sigCompressed);
                 if (!sigRaw) {
                     alert("The signature link appears to be invalid or was cut off by the messaging app. Please ask the sender to try again.");
+                    window.history.replaceState({}, document.title, window.location.pathname);
                 } else {
                     let finalSig = sigRaw;
-                    
+                    let hasValidSignature = sigRaw.startsWith('data:image/');
+
                     // Handle vector data payload
                     if (sigRaw.startsWith('{')) {
+                        hasValidSignature = false;
                         try {
                             const parsed = JSON.parse(sigRaw);
-                            if (parsed.v === 1 && parsed.l) {
+                            const rawLines = Array.isArray(parsed.l) ? parsed.l : [];
+                            const normalizedLines: number[][][] = rawLines
+                                .map((line: any) => {
+                                    const pts = Array.isArray(line)
+                                        ? line
+                                        : line && Array.isArray(line.points)
+                                        ? line.points
+                                        : [];
+                                    return pts
+                                        .map((pt: any) =>
+                                            Array.isArray(pt)
+                                                ? [Number(pt[0]), Number(pt[1])]
+                                                : pt && typeof pt.x === 'number' && typeof pt.y === 'number'
+                                                ? [pt.x, pt.y]
+                                                : null
+                                        )
+                                        .filter((pt: number[] | null): pt is number[] =>
+                                            pt !== null && !Number.isNaN(pt[0]) && !Number.isNaN(pt[1])
+                                        );
+                                })
+                                .filter((line: number[][]) => line.length > 0);
+
+                            if (parsed.v === 1 && normalizedLines.length > 0) {
                                 const tempCanvas = document.createElement('canvas');
-                                tempCanvas.width = parsed.w || 400;
-                                tempCanvas.height = parsed.h || 200;
+                                tempCanvas.width = Math.max(100, parsed.w || 400);
+                                tempCanvas.height = Math.max(100, parsed.h || 200);
                                 const ctx = tempCanvas.getContext('2d');
                                 if (ctx) {
-                                    ctx.strokeStyle = 'black';
+                                    ctx.strokeStyle = '#111827';
                                     ctx.lineWidth = 3;
                                     ctx.lineCap = 'round';
                                     ctx.lineJoin = 'round';
-                                    parsed.l.forEach((line: any[]) => {
+
+                                    let minX = tempCanvas.width;
+                                    let minY = tempCanvas.height;
+                                    let maxX = 0;
+                                    let maxY = 0;
+
+                                    normalizedLines.forEach((line) => {
                                         ctx.beginPath();
-                                        line.forEach((pt: number[], i: number) => {
-                                            if (i === 0) ctx.moveTo(pt[0], pt[1]);
-                                            else ctx.lineTo(pt[0], pt[1]);
-                                        });
-                                        ctx.stroke();
-                                    });
-                                    
-                                    // Trim canvas manually
-                                    let minX = tempCanvas.width, minY = tempCanvas.height, maxX = 0, maxY = 0;
-                                    parsed.l.forEach((line: any[]) => {
-                                        line.forEach((pt: number[]) => {
+                                        line.forEach((pt, i) => {
                                             if (pt[0] < minX) minX = pt[0];
                                             if (pt[1] < minY) minY = pt[1];
                                             if (pt[0] > maxX) maxX = pt[0];
                                             if (pt[1] > maxY) maxY = pt[1];
+                                            if (i === 0) ctx.moveTo(pt[0], pt[1]);
+                                            else ctx.lineTo(pt[0], pt[1]);
                                         });
+                                        if (line.length === 1) {
+                                            ctx.arc(line[0][0], line[0][1], 1.5, 0, Math.PI * 2);
+                                            ctx.fillStyle = '#111827';
+                                            ctx.fill();
+                                        } else {
+                                            ctx.stroke();
+                                        }
                                     });
-                                    const pad = 10;
+
+                                    const pad = 12;
                                     minX = Math.max(0, minX - pad);
                                     minY = Math.max(0, minY - pad);
                                     maxX = Math.min(tempCanvas.width, maxX + pad);
                                     maxY = Math.min(tempCanvas.height, maxY + pad);
                                     const trimWidth = Math.max(1, maxX - minX);
                                     const trimHeight = Math.max(1, maxY - minY);
-                                    
+
                                     const trimCanvas = document.createElement('canvas');
                                     trimCanvas.width = trimWidth;
                                     trimCanvas.height = trimHeight;
@@ -201,12 +235,19 @@ const App: React.FC = () => {
                                     if (trimCtx) {
                                         trimCtx.drawImage(tempCanvas, minX, minY, trimWidth, trimHeight, 0, 0, trimWidth, trimHeight);
                                         finalSig = trimCanvas.toDataURL('image/png');
+                                        hasValidSignature = true;
                                     }
                                 }
                             }
                         } catch (e) {
                             console.error("Vector decode error", e);
                         }
+                    }
+
+                    if (!hasValidSignature) {
+                        alert("This signature link did not contain a valid signature image. Please request a new signature.");
+                        window.history.replaceState({}, document.title, window.location.pathname);
+                        return;
                     }
 
                     let updated = false;
@@ -217,34 +258,46 @@ const App: React.FC = () => {
                         }
                         return dc;
                     });
-                    
+
                     if (updated) {
-                      setDeliveryChallans(updatedChallans);
-                      // Clear the URL without refreshing
-                      window.history.replaceState({}, document.title, window.location.pathname);
-                      alert("Signature successfully received and attached to the Delivery Challan!");
+                        setDeliveryChallans(updatedChallans);
+                        setActiveTab('delivery-challans');
+                        window.history.replaceState({}, document.title, window.location.pathname);
+                        alert("Signature successfully received and attached to the Delivery Challan!");
                     } else {
-                      const dcExists = deliveryChallans.find(dc => dc.id === docId);
-                      if (!dcExists) {
-                          alert("Delivery Challan not found. Signature could not be attached.");
-                      } else {
-                          // Check if it's already signed with this exact signature
-                          if (dcExists.signatureUrl === finalSig) {
-                              alert("This signature has already been attached to the Delivery Challan.");
-                          } else {
-                              alert("Failed to attach the signature due to an unknown mismatch.");
-                          }
-                      }
-                      window.history.replaceState({}, document.title, window.location.pathname);
+                        if (dcExists.signatureUrl === finalSig) {
+                            alert("This signature has already been attached to the Delivery Challan.");
+                        } else {
+                            alert("Failed to attach the signature due to an unknown mismatch.");
+                        }
+                        window.history.replaceState({}, document.title, window.location.pathname);
                     }
                 }
             } catch (e) {
                 console.error("Error saving signature", e);
                 alert("Failed to read the signature data. The link may be broken.");
+                window.history.replaceState({}, document.title, window.location.pathname);
             }
         }
     }
-  }, [deliveryChallans]);
+  }, [deliveryChallans, isLoading]);
+
+  // Listen for delivery challan signature updates submitted in another tab on this browser
+  useEffect(() => {
+    const handleStorageUpdate = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.DELIVERY_CHALLANS && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          const nextData = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed;
+          if (Array.isArray(nextData)) {
+            setDeliveryChallans(nextData);
+          }
+        } catch (err) {}
+      }
+    };
+    window.addEventListener('storage', handleStorageUpdate);
+    return () => window.removeEventListener('storage', handleStorageUpdate);
+  }, []);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
@@ -338,14 +391,14 @@ const App: React.FC = () => {
   }, []);
 
   // --- Persistence Effects ---
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.USERS, users); }, [users, isLoading]);
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.INVOICES, invoices); }, [invoices, isLoading]);
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.QUOTATIONS, quotations); }, [quotations, isLoading]);
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.DELIVERY_CHALLANS, deliveryChallans); }, [deliveryChallans, isLoading]);
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.LEADS, leads); }, [leads, isLoading]);
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.CLIENTS, clients); }, [clients, isLoading]);
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.PROFILE, userProfile); }, [userProfile, isLoading]);
-  useEffect(() => { if (!isLoading) StorageService.save(STORAGE_KEYS.NOTES, notes); }, [notes, isLoading]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.USERS, users); }, [users, isLoading, isSignRoute]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.INVOICES, invoices); }, [invoices, isLoading, isSignRoute]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.QUOTATIONS, quotations); }, [quotations, isLoading, isSignRoute]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.DELIVERY_CHALLANS, deliveryChallans); }, [deliveryChallans, isLoading, isSignRoute]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.LEADS, leads); }, [leads, isLoading, isSignRoute]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.CLIENTS, clients); }, [clients, isLoading, isSignRoute]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.PROFILE, userProfile); }, [userProfile, isLoading, isSignRoute]);
+  useEffect(() => { if (!isLoading && !isSignRoute) StorageService.save(STORAGE_KEYS.NOTES, notes); }, [notes, isLoading, isSignRoute]);
 
   // --- Helper to initialize placeOfSupply correctly based on first client ---
   const getInitialPlaceOfSupply = (clientId: string) => {
